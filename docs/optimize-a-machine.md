@@ -317,6 +317,7 @@ for cfg in dirs:
         print(f"  {b:10} {ctx_bands[b]:12}   {ctx_cost[b] / total:6.1%}")
     print(f"\ncache writes: 5-minute TTL {ttl['5m']:,} tok | 1-hour TTL {ttl['1h']:,} tok")
     print(f"re-writes of a 50k+ context after a pause > 5 min: {cold[0]} calls = {cold[1] / total:.1%} of cost")
+    print("  (a resumed session re-reads its whole context: a session habit, not routing; a new session per task avoids it)")
     sess_cost.sort(reverse=True)
     print(f"top 5 sessions = {sum(c for c, _ in sess_cost[:5]) / total:.1%} of cost")
     print("\nskills / slash commands invoked (runs, context when invoked):")

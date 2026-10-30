@@ -16,7 +16,9 @@ import os
 import subprocess
 import sys
 
-AGENTS = {"model-router:operator", "model-router:senior-operator", "model-router:builder", "model-router:coordinator"}
+AGENTS = {"model-router:operator", "model-router:senior-operator", "model-router:builder", "model-router:coordinator",
+          "operator", "senior-operator", "builder", "coordinator"}   # with and without the namespace (a local copy of the agent files)
+OPERATORS = {"model-router:operator", "model-router:senior-operator", "operator", "senior-operator"}
 
 
 def branch(cwd):
@@ -39,7 +41,7 @@ def main():
     scratch = payload.get("scratchpad_dir")
     if scratch:
         lines.append("Scratchpad for saved output: {0}".format(scratch))
-    if payload.get("agent_type") in ("model-router:operator", "model-router:senior-operator"):
+    if payload.get("agent_type") in OPERATORS:
         lines.append("CLAUDE.md is not loaded for you; the task carries every rule that binds the command.")
     json.dump({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": "\n".join(lines)}}, sys.stdout)
 

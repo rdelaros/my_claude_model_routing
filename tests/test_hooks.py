@@ -68,7 +68,8 @@ class RulesContext(HookCase):
         self.assertTrue(text.startswith(router_context.RULES_MARKER))
         self.assertLessEqual(len(text), router_context.MAX_CONTEXT_CHARS)
         self.assertLessEqual(text.count("\n") + 1, router_context.MAX_CONTEXT_LINES)
-        self.assertTrue(text.endswith(f"Feedback file: `{self.cfg / 'model-router' / 'routing-feedback.md'}`"))
+        version = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+        self.assertTrue(text.endswith(f"Feedback file: `{self.cfg / 'model-router' / 'routing-feedback.md'}`\nmodel-router {version}"))
         self.assertNotIn("{builder_model}", text)
         self.assertNotIn("{operator_model}", text)
         self.assertNotIn("{senior_operator_model}", text)
@@ -89,7 +90,7 @@ class RulesContext(HookCase):
         self.assertLessEqual(len(text), router_context.MAX_CONTEXT_CHARS)
         self.assertLessEqual(text.count("\n") + 1, router_context.MAX_CONTEXT_LINES)
         self.assertIn(router_context.TRUNCATED_NOTE, text)
-        self.assertTrue(text.endswith("routing-feedback.md`"))
+        self.assertRegex(text, r"routing-feedback\.md`\nmodel-router \S+$")
         self.assertRegex(text, r"- rule \d+ x+\n\(rules truncated", "cut must fall on a line boundary")
 
     def test_a_single_over_long_line_is_cut_too(self):
@@ -99,7 +100,7 @@ class RulesContext(HookCase):
         text = self.run_hook("session-start.py", {"session_id": "s1"}, "rules", plugin_root=fake)["hookSpecificOutput"]["additionalContext"]
         self.assertLessEqual(len(text), router_context.MAX_CONTEXT_CHARS)
         self.assertIn(router_context.TRUNCATED_NOTE, text)
-        self.assertTrue(text.endswith("routing-feedback.md`"))
+        self.assertRegex(text, r"routing-feedback\.md`\nmodel-router \S+$")
 
     def test_session_start_creates_marker_and_feedback_file_with_header(self):
         self.run_hook("session-start.py", {"session_id": "abc/../x"}, "rules")
@@ -196,7 +197,7 @@ class AgentModel(HookCase):
         return self.run_hook("agent-model.py", {"tool_name": "Agent", "tool_input": tool_input, "session_id": "s"}, env=env)
 
     def test_fills_the_tier_model_with_an_accepted_alias(self):
-        for agent, alias in (("model-router:operator", "haiku"), ("model-router:builder", "sonnet"), ("model-router:senior-operator", "sonnet"), ("Explore", "haiku"), ("general-purpose", "sonnet")):
+        for agent, alias in (("model-router:operator", "haiku"), ("model-router:builder", "sonnet"), ("model-router:senior-operator", "sonnet"), ("Explore", "haiku"), ("general-purpose", "sonnet"), ("operator", "haiku"), ("builder", "sonnet")):
             out = self.launch({"subagent_type": agent, "prompt": "x"})
             model = out["hookSpecificOutput"]["updatedInput"]["model"]
             self.assertEqual(model, alias)
@@ -206,6 +207,8 @@ class AgentModel(HookCase):
         self.assertIsNone(self.launch({"subagent_type": "model-router:operator", "model": "opus"}))
         self.assertIsNone(self.launch({"subagent_type": "model-router:coordinator"}))
         self.assertIsNone(self.launch({"subagent_type": "my-own-agent"}))
+        self.assertIsNone(self.launch({"subagent_type": "coordinator"}))
+        self.assertEqual(self.launch({"prompt": "x"})["hookSpecificOutput"]["updatedInput"]["model"], "sonnet", "no subagent_type is Claude Code's general-purpose agent")
         self.assertIsNone(self.launch({"subagent_type": "general-purpose"}, env={"MODEL_ROUTER_AGENT_MODELS": "general-purpose=main"}))
 
     def test_configured_and_extra_pairs(self):
@@ -416,6 +419,7 @@ class GuardWrites(HookCase):
         self.assertIsNone(self.bash("echo hi > out.txt", agent=None))
         self.assertIsNone(self.bash("echo hi > out.txt", agent="model-router:builder"))
         self.assertIsNone(self.bash("echo hi > out.txt", agent="general-purpose"))
+        self.assertEqual(self.bash("echo hi > out.txt", agent="operator"), "deny", "an unqualified operator is guarded too")
         self.assertIsNone(self.bash("echo hi > out.txt", env={"MODEL_ROUTER_GUARD": "0"}))
         self.assertLess(len(self.run_hook("guard-writes.py", {"tool_name": "Bash", "agent_type": "model-router:operator", "tool_input": {"command": "x > " + "y" * 500}})["hookSpecificOutput"]["permissionDecisionReason"]), 400)
 
@@ -434,6 +438,7 @@ class AgentContext(HookCase):
         self.assertNotIn("CLAUDE.md", builder)
         self.assertNotIn("git branch", builder, "no branch outside a repository")
         self.assertIsNone(self.run_hook("agent-context.py", {"agent_type": "Explore", "cwd": str(ROOT)}))
+        self.assertIn("CLAUDE.md", self.run_hook("agent-context.py", {"agent_type": "operator", "cwd": str(ROOT)})["hookSpecificOutput"]["additionalContext"], "an unqualified operator gets the operator context")
         self.assertIsNone(self.run_hook("agent-context.py", {"cwd": str(ROOT)}))
 
 

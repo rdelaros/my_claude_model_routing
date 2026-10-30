@@ -20,9 +20,12 @@ Measured on two config directories of one machine running Claude Code 2.1.295 (`
 - `general-purpose` launches get the builder model, from the rules and from the `agent-model` hook (`MODEL_ROUTER_AGENT_MODELS="general-purpose=main"` restores inheritance of the main model).
 
 ### Hooks
+- The plugin's agent names without the namespace (`operator`, `builder`, from a local copy of the agent files: 72 launches on one machine) get their tier's model, the write guard and the start context like the namespaced ones; an Agent launch with no `subagent_type` is treated as `general-purpose`.
+- The context warnings suggest a new session for the next task as well as `/compact`: on both measured machines about 30% of cost was whole-context re-writes after a pause, which no routing fixes; `session_report.py` says so under that figure.
 - The delegation nudge repeats every ten calls after the firm one at 8: on the second measured machine the costliest prompts ran 30 to 77 commands in the main session, two of them after both nudges.
 
 ### Tools
+- The injected rules end with `model-router <version>`, and `before_after.py` splits the after group per plugin version (older sessions are "after unversioned"), so the next round of measurements can attribute a change to its release.
 - `before_after.py --misses N` lists the N costliest prompts that still ran 3+ Bash/MCP calls in the main session, with their date and whether the delegation nudge fired for them: the misses to turn into rules or eval cases.
 - `before_after.py` tolerates a string `toolUseResult`.
 

@@ -114,7 +114,7 @@ class ToolCase(unittest.TestCase):
 
     def test_before_after(self):
         out = self.run_tool("before_after.py")
-        m = self.line(out, r"^\[after\] sessions (\d+), prompts (\d+), compactions (\d+), api calls (\d+)")
+        m = self.line(out, r"^\[after unversioned\] sessions (\d+), prompts (\d+), compactions (\d+), api calls (\d+)")
         self.assertEqual([int(x) for x in m.groups()], [1, 5, 1, 7])     # 5 prompts; duplicated m1 and streamed m2 counted once each
         self.line(out, r"^\[before\] sessions 0, prompts 0, compactions 0, api calls 0")
         m = self.line(out, r"cache writes: 5-minute TTL ([\d,]+) tok \| 1-hour TTL ([\d,]+) tok")
@@ -145,6 +145,19 @@ class ToolCase(unittest.TestCase):
         self.assertEqual(len(rows), 1, p.stdout)       # only "fix the bug" ran 3+ calls; the image prompt ran 2
         self.assertEqual(rows[0][1:], ("3", "20", "yes", "2026-09-30", "s1", "fix the bug"))   # 10:00:10 prompt, last counted assistant record at 10:00:30
         self.assertNotIn("costliest prompts", self.run_tool("before_after.py"), "the listing is opt-in")
+
+    def test_before_after_groups_by_plugin_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "cfg" / "projects" / "x"
+            proj.mkdir(parents=True)
+            (proj / "old.jsonl").write_text(transcript(), encoding="utf-8")
+            (proj / "new.jsonl").write_text(transcript().replace("- rules", "- rules\\nmodel-router 1.10.0"), encoding="utf-8")
+            p = subprocess.run([sys.executable, str(TOOLS / "before_after.py"), str(Path(tmp) / "cfg")], capture_output=True, text=True, env=self.env, cwd=tmp)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.line(p.stdout, r"^\[before\] sessions 0,")
+            self.line(p.stdout, r"^\[after unversioned\] sessions 1,")
+            self.line(p.stdout, r"^\[after 1\.10\.0\] sessions 1,")
+            self.assertLess(p.stdout.index("[after unversioned]"), p.stdout.index("[after 1.10.0]"), "older plugin versions print first")
 
     def test_session_report(self):
         out = self.run_tool("session_report.py")

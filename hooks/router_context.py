@@ -105,22 +105,36 @@ def fit(text, budget):
     return text[:cut].rstrip() + "\n" + TRUNCATED_NOTE
 
 
-def build_rules():
-    """The routing rules with the tier models filled in, ending with where the corrections live.
+def plugin_root():
+    return Path(os.environ.get("CLAUDE_PLUGIN_ROOT") or Path(__file__).resolve().parent.parent)
 
-    The feedback-file line is never cut: when the rules do not fit, the rules body is cut at a
-    line boundary and says so, so a long config-dir path can no longer eat the path the model
-    is told to append corrections to.
+
+def plugin_version():
+    """The version in the plugin manifest, or "unknown". It ends the injected rules, so a transcript
+    says which plugin version shaped the session and tools/before_after.py can group by it."""
+    try:
+        return str(json.loads((plugin_root() / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")).get("version") or "unknown")
+    except (OSError, ValueError, AttributeError):
+        return "unknown"
+
+
+def build_rules():
+    """The routing rules with the tier models filled in, ending with where the corrections live and
+    the plugin version.
+
+    The tail is never cut: when the rules do not fit, the rules body is cut at a line boundary and
+    says so, so a long config-dir path can no longer eat the path the model is told to append
+    corrections to.
     """
-    plugin_root = Path(os.environ.get("CLAUDE_PLUGIN_ROOT") or Path(__file__).resolve().parent.parent)
-    rules = (plugin_root / "rules" / "routing.md").read_text(encoding="utf-8").rstrip()
+    rules = (plugin_root() / "rules" / "routing.md").read_text(encoding="utf-8").rstrip()
     for tier, model in tier_models().items():
         rules = rules.replace("{" + tier + "_model}", model)
-    tail = f"Feedback file: `{feedback_path()}`"
+    tail = f"Feedback file: `{feedback_path()}`\nmodel-router {plugin_version()}"
+    tail_lines = tail.count("\n") + 1
     rules = fit(rules, MAX_CONTEXT_CHARS - len(tail) - 2)
     lines = rules.splitlines()
-    if len(lines) > MAX_CONTEXT_LINES - 2:
-        rules = "\n".join(lines[: MAX_CONTEXT_LINES - 3]) + "\n" + TRUNCATED_NOTE
+    if len(lines) > MAX_CONTEXT_LINES - tail_lines - 1:
+        rules = "\n".join(lines[: MAX_CONTEXT_LINES - tail_lines - 2]) + "\n" + TRUNCATED_NOTE
     return rules + "\n\n" + tail
 
 

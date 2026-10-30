@@ -37,7 +37,7 @@ import re
 import sys
 import tempfile
 
-GUARDED = {"model-router:operator", "model-router:senior-operator", "model-router:coordinator"}
+GUARDED = {"model-router:operator", "model-router:senior-operator", "model-router:coordinator", "operator", "senior-operator", "coordinator"}
 MAX_DEPTH = 2
 
 # where a command may start: line start, after a separator or substitution, behind a wrapper,

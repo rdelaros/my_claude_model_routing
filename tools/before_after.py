@@ -3,7 +3,9 @@
 
 usage: python3 before_after.py [--misses N] [CONFIG_DIR ...]      (default: ~/.claude)
 
-A session counts as "after" when a hook injected the routing rules into it. Costs are relative
+A session counts as "after" when a hook injected the routing rules into it; since plugin 1.10.0 the
+injected rules end with "model-router <version>", so the after group is split per plugin version
+(sessions from older plugins are "after unversioned") and a change can be attributed to its release. Costs are relative
 units at list-price ratios (input 1, cache read 0.1, 5-minute cache write 1.25, 1-hour cache
 write 2.0, output 5; cache_creation_input_tokens is the total written and the 1-hour share comes
 from the cache_creation breakdown, so an old transcript without that breakdown is priced as
@@ -121,24 +123,25 @@ def reports(r, agent_ids):
 
 
 for cfg in dirs:
-    groups = {"before": collections.defaultdict(float), "after": collections.defaultdict(float)}
-    seconds = {"before": collections.defaultdict(list), "after": collections.defaultdict(list)}
-    heavy = {"before": [], "after": []}
+    groups = collections.defaultdict(lambda: collections.defaultdict(float)); groups["before"]
+    seconds = collections.defaultdict(lambda: collections.defaultdict(list))
+    heavy = collections.defaultdict(list)
     for path in glob.glob(os.path.join(cfg, "projects", "*", "*.jsonl")):
         if os.path.basename(path)[:-6] == SKIP:
             continue
-        routed = False
+        routed = None                 # plugin version of the injected rules, "unversioned" before 1.10.0, None without rules
         recs = []
         for line in open(path, encoding="utf-8", errors="replace"):
             if "## Model routing" in line and "hook_additional_context" in line:
-                routed = True
+                m = re.search(r"model-router (\d+\.\d+\.\d+)", line)
+                routed = m.group(1) if m else (routed or "unversioned")
             try:
                 r = json.loads(line)
             except ValueError:
                 continue
             if isinstance(r, dict) and isinstance(r.get("message") or {}, dict):
                 recs.append(r)
-        g = "after" if routed else "before"; G = groups[g]; T = seconds[g]; H = heavy[g]
+        g = "before" if routed is None else "after " + routed; G = groups[g]; T = seconds[g]; H = heavy[g]
         seen = set(); seen_tools = set(); agent_ids = set(); cur = None; opened = []; prompts = 0
         for r in recs:
             if r.get("isSidechain"):
@@ -200,7 +203,11 @@ for cfg in dirs:
         G["prompts"] += prompts; G["sessions"] += 1
 
     print(f"\n{'=' * 70}\n{cfg}")
-    for g in ("before", "after"):
+    def order(g):
+        if g == "before":
+            return (0, ())
+        return (1, tuple(int(x) if x.isdigit() else -1 for x in g.split(" ", 1)[1].split(".")))
+    for g in sorted(groups, key=order):
         G = groups[g]; P = G["prompts"] or 1; C = G["cost"] or 1
         print(f"\n[{g}] sessions {int(G['sessions'])}, prompts {int(G['prompts'])}, compactions {int(G['compactions'])}, api calls {int(G['calls'])}")
         if not G["calls"]:

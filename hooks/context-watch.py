@@ -118,9 +118,9 @@ def main():
     if idle > ttl:
         msg = (f"model-router: context is {size} and the last turn was {idle / 60:.0f} min ago, so the prompt cache "
                f"(lifetime {ttl // 60} min) has expired. This turn re-writes all of it. Running /compact first costs "
-               f"about the same and makes every later turn cheaper.")
+               f"about the same and makes every later turn cheaper; a new session for the next task avoids the re-write altogether.")
     elif now_ctx // step > max(before_ctx, threshold - 1) // step or before_ctx < threshold:
-        msg = f"model-router: context is {size} — every tool call is billed against all of it. Consider /compact at the next natural break."
+        msg = f"model-router: context is {size} — every tool call is billed against all of it. Consider /compact at the next natural break, or a new session for the next task."
     else:
         return
 

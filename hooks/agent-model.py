@@ -6,7 +6,9 @@ this hook makes it certain. A launch that already names a model is left alone (a
 explicit choice wins), and so is any agent type the tiers say nothing about — those
 keep Claude Code's own default. The one exception is Claude Code's `general-purpose` agent, which gets
 the builder model: left alone it inherits the main model, the costliest way to run a research task
-(`MODEL_ROUTER_AGENT_MODELS="general-purpose=main"` restores that). For these launches no permission decision is made, so
+(`MODEL_ROUTER_AGENT_MODELS="general-purpose=main"` restores that); a launch with no subagent_type is
+that agent too. The plugin's own agent names without the namespace (`operator`, `builder`, a local copy
+of the agent files) map to their tiers. For these launches no permission decision is made, so
 the normal permission flow is unchanged; only the input is completed (the one denial is
 the fork case below). The hook also runs inside subagents, so the coordinator's builder
 launches get the configured builder model.
@@ -42,6 +44,10 @@ TIER_OF = {
     "model-router:senior-operator": "senior_operator",
     "model-router:coordinator": "main",
     "Explore": "operator",  # read-only search
+    "operator": "operator",  # the plugin's agents addressed without the namespace (a local copy of the agent files)
+    "senior-operator": "senior_operator",
+    "builder": "builder",
+    "coordinator": "main",
     "general-purpose": "builder",  # Claude Code's own research/multi-step agent; it would inherit the main model
     "Plan": "main",  # design work
 }
@@ -73,7 +79,7 @@ def main():
         return
     if tool_input.get("model") or os.environ.get("CLAUDE_CODE_SUBAGENT_MODEL_FORCE"):
         return
-    tier = {**TIER_OF, **extra_pairs()}.get(str(tool_input.get("subagent_type") or ""))
+    tier = {**TIER_OF, **extra_pairs()}.get(str(tool_input.get("subagent_type") or "general-purpose"))  # no type is general-purpose
     model = tier_models().get(tier) if tier else None
     if model not in ALIASES:
         return
