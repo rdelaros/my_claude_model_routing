@@ -11,6 +11,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.9", "3.12"]
+        exclude:
+          - os: ubuntu-latest      # now Ubuntu 26.04, for which setup-python has no 3.9 build
+            python: "3.9"
+        include:
+          - os: ubuntu-24.04       # the oldest Python the hooks support, on an image that still ships it
+            python: "3.9"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
