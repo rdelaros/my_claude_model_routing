@@ -30,6 +30,22 @@ import json, os, sys
 args = sys.argv[1:]
 if args == ["--version"]:
     print("9.9.9 (fake)"); sys.exit(0)
+if args[:2] == ["plugin", "eval"]:      # refuses the shell grant, then writes a two-case result
+    out = args[args.index("--json") + 1]
+    if "--allow-tools" in args:
+        print("a credentials file in this environment could not be followed (ENOENT), so the Bash sandbox cannot exclude the files it points at - a Bash-granting evaluation cannot run here")
+        json.dump({"claudeVersion": "9.9.9", "cases": []}, open(out, "w")); sys.exit(2)
+    evidence = "\n".join([
+        json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "name": "Agent", "input": {"subagent_type": "model-router:builder", "model": "sonnet", "prompt": "x"}}]}}),
+        "[...3 messages elided...]",
+        json.dumps({"type": "assistant", "parent_tool_use_id": "toolu_1", "message": {"content": [{"type": "text", "text": "RESULT: failed"}]}})])
+    json.dump({"claudeVersion": "9.9.9", "durationSeconds": 12, "costUsd": 0.21, "partial": False, "aggregates": {"casesTotal": 2, "casesPassed": 1, "overallScore": 0.75},
+               "cases": [{"name": "chat-question", "arms": {"with": [{"score": 1, "passed": True, "turns": 1, "costUsd": 0.08, "error": None,
+                                                                    "graders": [{"name": "no-agent", "passed": True, "explanation": "Agent called 0x (expected 0..0)", "evidence": evidence}]}]}},
+                         {"name": "ops-rebase-mr", "arms": {"with": [{"score": 0.5, "passed": False, "turns": 2, "costUsd": 0.13, "error": None,
+                                                                    "graders": [{"name": "operator-launched", "passed": False, "explanation": "Agent called 0x (expected 1..inf)"},
+                                                                                {"name": "judge", "passed": True, "explanation": "judge votes: PASS PASS PASS", "evidence": evidence}]}]}}]}, open(out, "w"))
+    print("Wrote " + out); sys.exit(0)
 model = args[args.index("--model") + 1]
 print("Warning: a stray line before the result")
 leak = os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL")
@@ -130,6 +146,29 @@ class SetupCase(unittest.TestCase):
             self.assertIn("stale-link", text)
         self.assertEqual(self.run_script("share", "--misses", "many")[0], 2)
         self.assertEqual(self.run_script("share", "--bogus")[0], 2)
+
+    def test_share_eval_asks_for_the_shell_and_falls_back(self):
+        home = Path(self.tmp.name) / "home"
+        home.mkdir()
+        out_file = Path(self.tmp.name) / "share.txt"
+        env = {"HOME": str(home), "USERPROFILE": str(home)}
+        code, out, err = self.run_script("share", "--eval", "--out", str(out_file), env=env)
+        self.assertEqual(code, 0, out + err)
+        text = out_file.read_text(encoding="utf-8")
+        for needle in ("--allow-tools Bash", "refused the shell grant", "(exit 0; shell not granted)", "cases passed 1/2, overall score 0.75",
+                       "== chat-question [with] PASS score 1.00 turns 1 cost $0.080", "== ops-rebase-mr [with] FAIL score 0.50 turns 2 cost $0.130",
+                       "FAIL operator-launched: Agent called 0x", 'TOOL Agent: {"subagent_type": "model-router:builder", "model": "sonnet"}',
+                       "[...3 messages elided...]", "TEXT (agent): RESULT: failed"):
+            self.assertIn(needle, text)
+        self.assertNotIn("TOOL", text.split("== chat-question")[1].split("== ops-rebase-mr")[0], "a passed case needs no trace")
+        self.assertEqual(len(list(Path(self.tmp.name).glob("router-evals-*.json"))), 1)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(out_file.stat().st_mode), 0o600)
+        code, out, err = self.run_script("share", "--eval", "--no-shell", "--out", str(out_file), env=env)
+        self.assertEqual(code, 0, out + err)
+        text = out_file.read_text(encoding="utf-8")
+        self.assertNotIn("--allow-tools", text.split("===== claude plugin eval =====")[1], "--no-shell must not ask for the grant")
+        self.assertIn("cases passed 1/2", text)
 
     def test_doctor_reports_problems(self):
         code, out, _ = self.run_script("doctor", env={"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "opus"})

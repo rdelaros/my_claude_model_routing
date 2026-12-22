@@ -10,9 +10,10 @@
   models.py forks off|on                off: CLAUDE_CODE_FORK_SUBAGENT=false in settings.json env; on: remove it
   models.py doctor                      read-only self-check: is the router installed, injected and active?
   models.py python auto|default|<cmd>   the interpreter the hooks start (MODEL_ROUTER_PYTHON in settings.json env)
-  models.py share [--out FILE] [--eval] [--misses N] [CONFIG_DIR ...]
+  models.py share [--out FILE] [--eval [--no-shell]] [--misses N] [CONFIG_DIR ...]
                                         one text file of diagnostics for whoever tunes the router (default
-                                        ~/router-share-<host>.txt); --eval also runs the eval suite, which spends usage
+                                        ~/router-share-<host>.txt, readable by its owner only); --eval also runs the eval
+                                        suite, which spends usage: with the shell grant first, without it if refused
 
 Everything is per config directory (CLAUDE_CONFIG_DIR, default ~/.claude), because different
 configs can sit behind different providers. `check` runs in the environment it is called from,
@@ -686,6 +687,19 @@ SECRET_PATTERNS = (
     (re.compile(r"(://)[^/\s:@]+:[^/\s@]+@"), r"\1[REDACTED]@"),
 )
 URL_PATTERN = re.compile(r"https?://[^\s|)>\]\"']+")
+SHELL_REFUSED = "Bash-granting evaluation cannot run here"  # how `claude plugin eval` ends its refusal of --allow-tools Bash
+
+
+def write_private(path, text):
+    """Write a file only its owner can read (mode 0600 where the platform has modes)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    try:
+        os.chmod(str(path), 0o600)      # a file that already existed keeps its old mode otherwise
+    except OSError:
+        pass
 
 
 def redact(text):
@@ -817,8 +831,8 @@ def eval_summary(path):
 
 def cmd_share(args):
     """Write one text file with what whoever tunes the router needs, and nothing a transcript or a settings file would leak."""
-    usage = "usage: models.py share [--out FILE] [--eval] [--misses N] [CONFIG_DIR ...]"
-    out_path, run_eval, misses, named = None, False, "10", []
+    usage = "usage: models.py share [--out FILE] [--eval [--no-shell]] [--misses N] [CONFIG_DIR ...]"
+    out_path, run_eval, shell, misses, named = None, False, True, "10", []
     rest = iter(args)
     for a in rest:
         if a == "--out" or a.startswith("--out="):
@@ -833,6 +847,8 @@ def cmd_share(args):
                 return 2
         elif a == "--eval":
             run_eval = True
+        elif a == "--no-shell":
+            shell = False
         elif a.startswith("-"):
             print(usage, file=sys.stderr)
             return 2
@@ -889,17 +905,31 @@ def cmd_share(args):
         if not claude:
             body = "eval: not run (`claude` not found on PATH)\n"
         else:
-            grant = not links and not cut and os.name != "nt"
-            cmd = [claude, "plugin", "eval", ".", "--trust-plugin", "--scaffold", "--ablation", "none", "--runs", "1", "--max-cost-usd", "5",
-                   "--threshold", "0.8", "--no-publish", "--json", str(json_path)] + (["--allow-tools", "Bash"] if grant else [])
-            try:
-                json_path.unlink()          # never summarise an earlier run's file
-            except OSError:
-                pass
-            print(f"running the eval suite (about $2.50 to $5 of usage, 10 to 20 minutes): {' '.join(cmd)}", flush=True)
-            console, code = run_capture(cmd, env={k: v for k, v in child_env.items() if k != "CLAUDECODE"}, cwd=str(root), timeout=3600)
-            why = "granted" if grant else "not granted: " + ("Windows" if os.name == "nt" else "dangling symlinks above")
-            body = f"$ {' '.join(cmd)}\n(exit {code}; shell {why})\n{console}\n" + (eval_summary(json_path) if json_path.is_file() else "(no JSON was written)\n")
+            base = [claude, "plugin", "eval", ".", "--trust-plugin", "--scaffold", "--ablation", "none", "--runs", "1", "--max-cost-usd", "5",
+                    "--threshold", "0.8", "--no-publish", "--json", str(json_path)]
+            eval_env = {k: v for k, v in child_env.items() if k != "CLAUDECODE"}
+            body = ""
+            # Ask for the shell first: with it the operators really run their commands, inside the runner's sandbox. The runner
+            # refuses the grant before any case runs (no cost) when it cannot follow a credential pointer file; then run without it,
+            # which still grades every routing decision.
+            for grant in ((True, False) if shell else (False,)):
+                cmd = base + (["--allow-tools", "Bash"] if grant else [])
+                try:
+                    json_path.unlink()          # never summarise an earlier run's file
+                except OSError:
+                    pass
+                print(f"running the eval suite (about $2.50 to $5 of usage, 10 to 20 minutes): {' '.join(cmd)}", flush=True)
+                console, code = run_capture(cmd, env=eval_env, cwd=str(root), timeout=3600)
+                try:
+                    result_text = json_path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    result_text = ""
+                body += f"$ {' '.join(cmd)}\n(exit {code}; shell {'granted' if grant else 'not granted'})\n{console}\n"
+                if grant and SHELL_REFUSED in console + result_text:
+                    body += "(the runner refused the shell grant before any case ran, at no cost; running again without it)\n\n"
+                    continue
+                body += eval_summary(json_path) if result_text else "(no JSON was written)\n"
+                break
         add("claude plugin eval", body)
     else:
         add("claude plugin eval", "eval: not run (add --eval; it spends about $2.50 to $5 of usage and takes 10 to 20 minutes)\n")
@@ -912,8 +942,7 @@ def cmd_share(args):
     text, secrets = redact(text)
     text += f"\n# Secret scan: {secrets} value(s) replaced with [REDACTED]; {urls} URL(s) in prompt excerpts and correction rows replaced with [URL].\n"
     try:
-        out_file.parent.mkdir(parents=True, exist_ok=True)
-        out_file.write_text(text, encoding="utf-8")
+        write_private(out_file, text)
     except OSError as exc:
         print(f"could not write {out_file}: {exc}", file=sys.stderr)
         return 1

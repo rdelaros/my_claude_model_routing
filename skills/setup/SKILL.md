@@ -95,4 +95,4 @@ python3 <skill dir>/scripts/models.py share                 # ~/router-share-<ho
 python3 <skill dir>/scripts/models.py share --eval          # also runs the eval suite
 ```
 
-`--eval` spends about $2.50 to $5 of usage and takes 10 to 20 minutes: run it only when the user asked for it. Afterwards tell the user where the file is, that it quotes the first 80 characters of their costliest prompts, and to read it before sending it. If they want a link to pass on, publish the file as a private artifact, one section per `=====` heading.
+`--eval` spends about $2.50 to $5 of usage and takes 10 to 20 minutes: run it only when the user asked for it. It asks the eval runner for the shell grant first and runs again without it if the runner refuses (`--no-shell` skips the attempt). Afterwards tell the user where the file is, that it quotes the first 80 characters of their costliest prompts, and to read it before sending it. If they want a link to pass on, publish the file as a private artifact, one section per `=====` heading.
