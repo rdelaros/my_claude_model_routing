@@ -72,3 +72,27 @@ python3 <skill dir>/scripts/models.py forks off
 ## 6. Confirm
 
 Run `check` again for whatever was mapped and `doctor` once. A new mapping takes effect in sessions started from now on; `check` re-reads the settings files (inside a running session it drops the session's already-exported model variables from the probe's environment, so the probe sees the new value even though this session does not). Then tell the user, in two or three lines: which model each tier now uses, what was mapped, and that the change applies to sessions started from now on. If a tier could not be given a working model, say so plainly rather than leaving the default in place silently.
+
+## 7. Hook interpreter (when `doctor` says so)
+
+Every hook starts Python once. The hook commands try `"${MODEL_ROUTER_PYTHON:-python3}"` first and fall back to `python`. `doctor` prints which interpreter that reaches and how long it takes to start. Two lines call for action:
+
+- `the hooks fall back to python` with a note about a failed attempt: `python3` exists but does not run (on Windows it is usually the Microsoft Store stub), so every hook pays that failure first. Offer `python auto`, which writes `MODEL_ROUTER_PYTHON=python` into the `env` block of `<config dir>/settings.json` (backed up first); say what will be written and get a yes.
+- `neither ... runs from PATH`: no hook can start. Python 3.9+ has to be installed, or its path given: `python <path>`.
+
+```
+python3 <skill dir>/scripts/models.py python auto          # or: python <command or path> | python default
+```
+
+A slow start (the note says how many milliseconds) is the machine's, not the plugin's; report it, there is nothing to set.
+
+## 8. Share diagnostics (when asked to help tune the router)
+
+`share` writes one text file with what the plugin's author needs to tune the routing: versions, `doctor` and `show` for every config directory with transcripts, the usage aggregates before and after the router, the ten costliest prompts that still ran three or more commands in the main session, the correction rows, and the dangling symlinks that would block an eval's shell grant. It holds no transcript, no settings file and no saved agent report; token-looking values are replaced, and so are URLs in the prompt excerpts and correction rows.
+
+```
+python3 <skill dir>/scripts/models.py share                 # ~/router-share-<host>.txt
+python3 <skill dir>/scripts/models.py share --eval          # also runs the eval suite
+```
+
+`--eval` spends about $2.50 to $5 of usage and takes 10 to 20 minutes: run it only when the user asked for it. Afterwards tell the user where the file is, that it quotes the first 80 characters of their costliest prompts, and to read it before sending it. If they want a link to pass on, publish the file as a private artifact, one section per `=====` heading.

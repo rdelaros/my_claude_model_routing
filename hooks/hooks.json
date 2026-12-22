@@ -7,11 +7,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.py\" rules || python \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.py\" rules || true"
+            "command": "\"${MODEL_ROUTER_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.py\" rules || python \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.py\" rules || true"
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.py\" corrections || python \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.py\" corrections || true"
+            "command": "\"${MODEL_ROUTER_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.py\" corrections || python \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.py\" corrections || true"
           }
         ]
       }
@@ -21,22 +21,22 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ensure-rules.py\" rules || python \"${CLAUDE_PLUGIN_ROOT}/hooks/ensure-rules.py\" rules || true",
+            "command": "\"${MODEL_ROUTER_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ensure-rules.py\" rules || python \"${CLAUDE_PLUGIN_ROOT}/hooks/ensure-rules.py\" rules || true",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ensure-rules.py\" corrections || python \"${CLAUDE_PLUGIN_ROOT}/hooks/ensure-rules.py\" corrections || true",
+            "command": "\"${MODEL_ROUTER_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ensure-rules.py\" corrections || python \"${CLAUDE_PLUGIN_ROOT}/hooks/ensure-rules.py\" corrections || true",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/context-watch.py\" || python \"${CLAUDE_PLUGIN_ROOT}/hooks/context-watch.py\" || true",
+            "command": "\"${MODEL_ROUTER_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/context-watch.py\" || python \"${CLAUDE_PLUGIN_ROOT}/hooks/context-watch.py\" || true",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ops-nudge.py\" reset || python \"${CLAUDE_PLUGIN_ROOT}/hooks/ops-nudge.py\" reset || true",
+            "command": "\"${MODEL_ROUTER_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ops-nudge.py\" reset || python \"${CLAUDE_PLUGIN_ROOT}/hooks/ops-nudge.py\" reset || true",
             "timeout": 10
           }
         ]
@@ -48,7 +48,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-model.py\" || python \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-model.py\" || true",
+            "command": "\"${MODEL_ROUTER_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-model.py\" || python \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-model.py\" || true",
             "timeout": 10
           }
         ]
@@ -58,7 +58,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-writes.py\" || python \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-writes.py\" || true",
+            "command": "\"${MODEL_ROUTER_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-writes.py\" || python \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-writes.py\" || true",
             "timeout": 10
           }
         ]
@@ -69,7 +69,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/ops-nudge.py\" count || python \"${CLAUDE_PLUGIN_ROOT}/hooks/ops-nudge.py\" count || true",
+            "command": "\"${MODEL_ROUTER_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/ops-nudge.py\" count || python \"${CLAUDE_PLUGIN_ROOT}/hooks/ops-nudge.py\" count || true",
             "timeout": 10
           }
         ]
@@ -80,7 +80,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-context.py\" || python \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-context.py\" || true",
+            "command": "\"${MODEL_ROUTER_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-context.py\" || python \"${CLAUDE_PLUGIN_ROOT}/hooks/agent-context.py\" || true",
             "timeout": 10
           }
         ]
@@ -91,7 +91,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/report-budget.py\" || python \"${CLAUDE_PLUGIN_ROOT}/hooks/report-budget.py\" || true",
+            "command": "\"${MODEL_ROUTER_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/hooks/report-budget.py\" || python \"${CLAUDE_PLUGIN_ROOT}/hooks/report-budget.py\" || true",
             "timeout": 10
           }
         ]

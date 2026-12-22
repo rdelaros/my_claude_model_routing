@@ -89,6 +89,48 @@ class SetupCase(unittest.TestCase):
         self.assertRegex(out, r"injected rules : [\d,]+ chars")
         self.assertIn("9.9.9 (fake)", out)
 
+    def test_hook_interpreter_line_and_python_command(self):
+        code, out, _ = self.run_script("doctor")
+        self.assertRegex(out, r"(?m)^hook python    : python3 ")
+        self.assertEqual(self.run_script("python")[0], 2)
+        code, out, err = self.run_script("python", "definitely-not-an-interpreter")
+        self.assertEqual(code, 1)
+        self.assertIn("not found on PATH", err)
+        self.assertFalse((self.cfg / "settings.json").exists(), "a refused interpreter must not be written")
+        code, out, _ = self.run_script("python", sys.executable)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.settings()["env"]["MODEL_ROUTER_PYTHON"], sys.executable)
+        code, out, _ = self.run_script("doctor")
+        self.assertEqual(code, 0, out)
+        self.assertIn("(MODEL_ROUTER_PYTHON from the user settings", out)
+        code, out, _ = self.run_script("python", "default")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("env", self.settings())
+
+    def test_share_writes_one_redacted_file(self):
+        home = Path(self.tmp.name) / "home"
+        home.mkdir()
+        (self.cfg / "model-router").mkdir()
+        (self.cfg / "model-router" / "routing-feedback.md").write_text(
+            "# Routing corrections\n\n| date | situation | routed to | should be | why |\n|---|---|---|---|---|\n"
+            "| 2026-10-01 | deploy with token=abc123secretvalue456 | here | operator | see https://wiki.internal.example.com/page |\n", encoding="utf-8")
+        if os.name != "nt":
+            os.symlink(str(home / "missing-target"), str(home / "stale-link"))
+        out_file = Path(self.tmp.name) / "out" / "share.txt"
+        code, out, err = self.run_script("share", "--out", str(out_file), "--misses", "3", env={"HOME": str(home), "USERPROFILE": str(home)})
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(str(out_file), out)
+        text = out_file.read_text(encoding="utf-8")
+        for needle in ("===== environment =====", "models.py doctor", "problems: none", "models.py show", "session_report.py", "before_after.py --misses 3",
+                       "routing-feedback.md", "eval: not run", "token=[REDACTED]", "see [URL]", "1 value(s) replaced with [REDACTED]; 1 URL(s)", "9.9.9 (fake)"):
+            self.assertIn(needle, text)
+        for leaked in ("abc123secretvalue456", "wiki.internal.example.com"):
+            self.assertNotIn(leaked, text)
+        if os.name != "nt":
+            self.assertIn("stale-link", text)
+        self.assertEqual(self.run_script("share", "--misses", "many")[0], 2)
+        self.assertEqual(self.run_script("share", "--bogus")[0], 2)
+
     def test_doctor_reports_problems(self):
         code, out, _ = self.run_script("doctor", env={"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "opus"})
         self.assertEqual(code, 1)

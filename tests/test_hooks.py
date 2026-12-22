@@ -461,6 +461,8 @@ class Definitions(unittest.TestCase):
                     for script in scripts:
                         self.assertTrue((HOOKS / script).is_file(), script)
                     self.assertIn("|| true", hook["command"])
+                    self.assertTrue(hook["command"].startswith('"${MODEL_ROUTER_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/hooks/'), hook["command"])
+                    self.assertIn('|| python "${CLAUDE_PLUGIN_ROOT}/hooks/', hook["command"])
         self.assertEqual(hooks["SessionStart"][0]["matcher"], "startup|resume|clear|compact|fork")
         self.assertIn("PostToolBatch", hooks)
         self.assertIn("SubagentStart", hooks)
@@ -477,6 +479,21 @@ class Definitions(unittest.TestCase):
                         proc = subprocess.run(hook["command"], shell=True, input=payload, capture_output=True, text=True, env=env, timeout=60)
                         self.assertEqual(proc.returncode, 0, hook["command"])
                         self.assertNotIn("Traceback", proc.stderr, hook["command"])
+
+    @unittest.skipIf(os.name == "nt", "the hook commands are POSIX shell lines")
+    def test_hook_interpreter_can_be_overridden(self):
+        command = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        with tempfile.TemporaryDirectory() as cfg:
+            marker, wrapper = Path(cfg) / "used", Path(cfg) / "my python"       # a path with a space, as on Windows
+            wrapper.write_text('#!/bin/sh\ntouch "{0}"\nexec "{1}" "$@"\n'.format(marker, sys.executable))
+            wrapper.chmod(0o755)
+            env = {**os.environ, "CLAUDE_PLUGIN_ROOT": str(ROOT), "CLAUDE_CONFIG_DIR": cfg, "MODEL_ROUTER_DEBUG": "1"}
+            payload = json.dumps({"session_id": "override"})
+            proc = subprocess.run(command, shell=True, input=payload, capture_output=True, text=True, env={**env, "MODEL_ROUTER_PYTHON": str(wrapper)}, timeout=60)
+            self.assertIn("Model routing", proc.stdout, proc.stderr)
+            self.assertTrue(marker.exists(), "MODEL_ROUTER_PYTHON was not the interpreter that ran")
+            proc = subprocess.run(command, shell=True, input=payload, capture_output=True, text=True, env={**env, "MODEL_ROUTER_PYTHON": "/nonexistent/python"}, timeout=60)
+            self.assertEqual(proc.returncode, 0, "a wrong override must fall back, never fail the hook")
 
     def test_agent_frontmatter(self):
         ignored_for_plugin_agents = {"hooks", "permissionMode", "mcpServers"}
@@ -536,6 +553,13 @@ class Definitions(unittest.TestCase):
         self.assertTrue(text.startswith("---\nname: train\n"))
         self.assertLess(len(re.search(r"description:(.*)", text).group(1)), 400)
         for needle in ("$ARGUMENTS", "| date | situation | routed to | should be | why |", "`quiet`", "`review`", "`off`"):
+            self.assertIn(needle, text)
+
+    def test_why_skill(self):
+        text = (ROOT / "skills" / "why" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("---\nname: why\n"))
+        self.assertLess(len(re.search(r"description:(.*)", text).group(1)), 400)
+        for needle in ("$ARGUMENTS", "| date | situation | routed to | should be | why |", "never the confirmation gate", "at most five lines"):
             self.assertIn(needle, text)
 
     def test_eval_cases_are_well_formed(self):

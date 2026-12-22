@@ -9,6 +9,10 @@
   models.py unmap <alias>
   models.py forks off|on                off: CLAUDE_CODE_FORK_SUBAGENT=false in settings.json env; on: remove it
   models.py doctor                      read-only self-check: is the router installed, injected and active?
+  models.py python auto|default|<cmd>   the interpreter the hooks start (MODEL_ROUTER_PYTHON in settings.json env)
+  models.py share [--out FILE] [--eval] [--misses N] [CONFIG_DIR ...]
+                                        one text file of diagnostics for whoever tunes the router (default
+                                        ~/router-share-<host>.txt); --eval also runs the eval suite, which spends usage
 
 Everything is per config directory (CLAUDE_CONFIG_DIR, default ~/.claude), because different
 configs can sit behind different providers. `check` runs in the environment it is called from,
@@ -41,9 +45,13 @@ coordinator (operators keep background: true regardless).
 import datetime
 import json
 import os
+import platform
+import re
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -52,6 +60,8 @@ ALIASES = ("haiku", "sonnet", "opus", "fable")  # what the Agent tool's `model` 
 TIERS = {"builder": "sonnet", "operator": "haiku", "senior_operator": "sonnet"}
 ALIAS_ENV = {a: f"ANTHROPIC_DEFAULT_{a.upper()}_MODEL" for a in ALIASES}
 FORK_VAR, SUBAGENT_VAR, FORCE_VAR = "CLAUDE_CODE_FORK_SUBAGENT", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE"
+PYTHON_VAR = "MODEL_ROUTER_PYTHON"  # the interpreter the hook commands try first; they are written as "${MODEL_ROUTER_PYTHON:-python3}" ... || python ...
+SLOW_START_MS = 250  # a Python start slower than this is worth a line in `doctor`
 STALE_SOURCE = "exported by the running session (stale; restart to clear)"
 CHECK_TIMEOUT = 120  # per model; the pool runs CHECK_WORKERS at a time
 CHECK_WORKERS = 4
@@ -587,6 +597,332 @@ def plugin_enabled():
     return found
 
 
+# --- the interpreter the hooks start ----------------------------------------------------------
+
+def interpreter_probe(name):
+    """(path, version, milliseconds, detail) for one interpreter name as a hook's shell would find it; version is None when it does not run."""
+    exe = shutil.which(name)
+    if not exe:
+        return None, None, 0.0, "not found on PATH"
+    started = time.perf_counter()
+    try:
+        proc = subprocess.run([exe, "-c", "import sys; print('.'.join(map(str, sys.version_info[:3])))"],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return exe, None, (time.perf_counter() - started) * 1000, f"could not run: {exc}"
+    ms = (time.perf_counter() - started) * 1000
+    version = proc.stdout.strip() if proc.returncode == 0 else ""
+    return exe, version or None, ms, "" if version else f"exit {proc.returncode}: {last_line(proc.stderr or proc.stdout) or 'no output'}"
+
+
+def hook_python():
+    """How the hook commands start Python: "${MODEL_ROUTER_PYTHON:-python3}" first, `python` as the fallback.
+    Returns (lines to print, notes, problems). A first name that exists but fails (the Microsoft Store stub that Windows
+    installs as python3.exe) is paid on every hook start before the fallback runs."""
+    chosen, src = env_setting(PYTHON_VAR)
+    first = chosen or "python3"
+    label = first + (f" ({PYTHON_VAR} from the {src})" if chosen else "")
+    lines, notes, problems = [], [], []
+    exe, version, ms, detail = interpreter_probe(first)
+    working_ms = None
+    if version:
+        lines.append(f"hook python    : {label} -> {exe} ({version}, {ms:.0f} ms to start)")
+        working_ms = ms
+    else:
+        lines.append(f"hook python    : {label} -> {detail}" + (f" ({exe}, {ms:.0f} ms)" if exe else ""))
+        if first != "python":
+            fexe, fversion, fms, fdetail = interpreter_probe("python")
+            if fversion:
+                lines.append(f"                 the hooks fall back to python -> {fexe} ({fversion}, {fms:.0f} ms to start)")
+                working_ms = fms
+                if exe:
+                    notes.append(f"every hook start first pays the failed `{first}` attempt ({ms:.0f} ms); `models.py python auto` points the hooks at python")
+            else:
+                lines.append(f"                 fallback python -> {fdetail}")
+        if working_ms is None:
+            problems.append(f"neither `{first}` nor `python` runs from PATH; no hook can start, so nothing is injected or routed")
+    if working_ms is not None and working_ms > SLOW_START_MS:
+        notes.append(f"starting Python takes about {working_ms:.0f} ms here; each prompt starts four hooks, each Bash or Agent call one, each tool batch one")
+    return lines, notes, problems
+
+
+def cmd_python(args):
+    if len(args) != 1 or not args[0].strip():
+        print("usage: models.py python auto|default|<command or path>   (no arguments after the command)", file=sys.stderr)
+        return 2
+    want = args[0].strip()
+    if want == "default":
+        return write_settings_env(PYTHON_VAR, None)
+    if want == "auto":
+        for name in ("python3", "python"):
+            exe, version, ms, detail = interpreter_probe(name)
+            print(f"{name:8}: {f'{exe} ({version}, {ms:.0f} ms to start)' if version else detail}")
+            if version:
+                return write_settings_env(PYTHON_VAR, None if name == "python3" else name)
+        print("neither python3 nor python runs from PATH; install Python 3.9+ or name an interpreter: models.py python <path>", file=sys.stderr)
+        return 1
+    exe, version, ms, detail = interpreter_probe(want)
+    if not version:
+        print(f"{want}: {detail}; not written", file=sys.stderr)
+        return 1
+    try:
+        too_old = tuple(int(x) for x in version.split(".")[:2]) < (3, 9)
+    except ValueError:
+        too_old = False
+    if too_old:
+        print(f"{want} is Python {version}; the hooks need 3.9+; not written", file=sys.stderr)
+        return 1
+    print(f"{want}: {exe} ({version}, {ms:.0f} ms to start)")
+    return write_settings_env(PYTHON_VAR, want)
+
+
+# --- share: one file of diagnostics -----------------------------------------------------------
+
+SECRET_PATTERNS = (
+    (re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{15,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,})"), "[REDACTED]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"), "[REDACTED]"),
+    (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/-]{16,}=*"), r"\1 [REDACTED]"),
+    (re.compile(r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)\b(\s*[=:]\s*)(\"[^\"\s]+\"|'[^'\s]+'|[^\s,;|\[]+)"), r"\1\2[REDACTED]"),
+    (re.compile(r"(://)[^/\s:@]+:[^/\s@]+@"), r"\1[REDACTED]@"),
+)
+URL_PATTERN = re.compile(r"https?://[^\s|)>\]\"']+")
+
+
+def redact(text):
+    """(text with token-, key- and password-looking values replaced, number of replacements)."""
+    total = 0
+    for pattern, replacement in SECRET_PATTERNS:
+        text, n = pattern.subn(replacement, text)
+        total += n
+    return text, total
+
+
+def run_capture(argv, env=None, cwd=None, timeout=600):
+    """(output, exit code) of a command, stderr appended when there is any; a one-line note and None when it could not run."""
+    try:
+        proc = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, cwd=cwd, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"(could not run {argv[0]}: {exc})\n", None
+    return (proc.stdout or "") + ("\n[stderr]\n" + proc.stderr if (proc.stderr or "").strip() else ""), proc.returncode
+
+
+def share_config_dirs(named):
+    """The config directories to report: the ones named, else the current one plus every ~/.claude* folder that holds transcripts."""
+    if named:
+        return [Path(a).expanduser() for a in named]
+    found = [config_dir()]
+    try:
+        candidates = sorted(Path.home().glob(".claude*"))
+    except OSError:
+        candidates = []
+    for p in candidates:
+        try:
+            if p.is_dir() and (p / "projects").is_dir() and all(p.resolve() != f.resolve() for f in found):
+                found.append(p)
+        except OSError:
+            continue
+    return found
+
+
+def dangling_links(home, depth=3, budget=15.0):
+    """(paths of symlinks or junctions under `home`, down to `depth`, whose target is missing; True when the time budget cut the walk).
+    `claude plugin eval` refuses --allow-tools Bash when a credential pointer file is such a link."""
+    out, deadline, cut = [], time.monotonic() + budget, False
+    is_junction = getattr(os.path, "isjunction", lambda _p: False)
+
+    def walk(folder, level):
+        nonlocal cut
+        if time.monotonic() > deadline:
+            cut = True
+            return
+        try:
+            entries = sorted(os.scandir(folder), key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in entries:
+            try:
+                if entry.is_symlink() or is_junction(entry.path):
+                    if not os.path.exists(entry.path):
+                        out.append(entry.path)
+                elif level < depth and entry.is_dir(follow_symlinks=False):
+                    walk(entry.path, level + 1)
+            except OSError:
+                continue
+
+    walk(str(home), 1)
+    return out, cut
+
+
+def trace_lines(evidence):
+    """The assistant's text and tool calls from a grader's trace evidence (stream-json lines); "(agent)" marks a launched agent's records."""
+    out = []
+    for line in (evidence or "").split("\n"):
+        line = line.strip()
+        if not line.startswith("{"):
+            if "elided" in line:
+                out.append("      " + line)
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("type") != "assistant":
+            continue
+        who = " (agent)" if rec.get("parent_tool_use_id") else ""
+        content = (rec.get("message") or {}).get("content") if isinstance(rec.get("message"), dict) else None
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text":
+                out.append(f"      TEXT{who}: " + " ".join(str(block.get("text") or "").split())[:300])
+            elif block.get("type") == "tool_use":
+                inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+                keep = {k: str(v)[:160] for k, v in inp.items() if k in ("subagent_type", "model", "description", "command", "file_path", "pattern", "run_in_background")}
+                out.append(f"      TOOL{who} {block.get('name')}: {json.dumps(keep, ensure_ascii=False)}")
+    return out
+
+
+def eval_summary(path):
+    """Per case: verdict, score, turns, cost and every grader with its explanation; for a failed case, what the session said and called."""
+    data = load_json(path, None)
+    if not isinstance(data, dict):
+        return f"(could not read {path})\n"
+    agg = data.get("aggregates") if isinstance(data.get("aggregates"), dict) else {}
+
+    def number(value):
+        try:
+            return float(value or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    out = [f"claude {data.get('claudeVersion')}, {data.get('durationSeconds')}s, cost ${number(data.get('costUsd')):.2f}, partial={data.get('partial')}",
+           f"cases passed {agg.get('casesPassed')}/{agg.get('casesTotal')}, overall score {number(agg.get('overallScore')):.2f}", ""]
+    for case in data.get("cases") if isinstance(data.get("cases"), list) else []:
+        arms = case.get("arms") if isinstance(case, dict) else None
+        for arm, runs in (arms.items() if isinstance(arms, dict) else ()):
+            for run in runs if isinstance(runs, list) else []:
+                if not isinstance(run, dict):
+                    continue
+                out.append(f"== {case.get('name')} [{arm}] {'PASS' if run.get('passed') else 'FAIL'} score {number(run.get('score')):.2f} turns {run.get('turns')} cost ${number(run.get('costUsd')):.3f}"
+                           + (f"  ERROR: {str(run.get('error'))[:200]}" if run.get("error") else ""))
+                evidence = None
+                for grader in run.get("graders") if isinstance(run.get("graders"), list) else []:
+                    if isinstance(grader, dict):
+                        out.append(f"   {'PASS' if grader.get('passed') else 'FAIL'} {grader.get('name')}: {str(grader.get('explanation') or '')[:140]}")
+                        evidence = grader.get("evidence") or evidence
+                if not run.get("passed"):
+                    out.extend(trace_lines(evidence))
+    return "\n".join(out) + "\n"
+
+
+def cmd_share(args):
+    """Write one text file with what whoever tunes the router needs, and nothing a transcript or a settings file would leak."""
+    usage = "usage: models.py share [--out FILE] [--eval] [--misses N] [CONFIG_DIR ...]"
+    out_path, run_eval, misses, named = None, False, "10", []
+    rest = iter(args)
+    for a in rest:
+        if a == "--out" or a.startswith("--out="):
+            out_path = a.split("=", 1)[1] if "=" in a else next(rest, "")
+            if not out_path:
+                print(usage, file=sys.stderr)
+                return 2
+        elif a == "--misses" or a.startswith("--misses="):
+            misses = a.split("=", 1)[1] if "=" in a else next(rest, "")
+            if not misses.isdigit():
+                print(usage, file=sys.stderr)
+                return 2
+        elif a == "--eval":
+            run_eval = True
+        elif a.startswith("-"):
+            print(usage, file=sys.stderr)
+            return 2
+        else:
+            named.append(a)
+    host = re.sub(r"[^A-Za-z0-9._-]", "_", socket.gethostname() or "host")
+    root = plugin_root()
+    out_file = Path(out_path).expanduser() if out_path else Path.home() / f"router-share-{host}.txt"
+    configs = share_config_dirs(named)
+    child_env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    sections, urls = [], 0
+
+    def add(title, body, strip_urls=False):
+        nonlocal urls
+        if strip_urls:
+            body, n = URL_PATTERN.subn("[URL]", body)
+            urls += n
+        sections.append((title, body.rstrip("\n") + "\n"))
+
+    exe, version = claude_version()
+    commit, code = run_capture(["git", "-C", str(root), "log", "--oneline", "-1"], timeout=20)
+    manifest = load_json(root / ".claude-plugin" / "plugin.json", {})
+    add("environment", "\n".join([
+        f"host        : {host}",
+        f"platform    : {platform.platform()}",
+        f"python      : {sys.version.split()[0]} ({sys.executable})",
+        f"claude      : {f'{exe} -- {version}' if exe else 'not found on PATH'}",
+        f"plugin      : model-router {manifest.get('version') if isinstance(manifest, dict) else None} at {root}",
+        f"commit      : {commit.strip().splitlines()[0] if code == 0 and commit.strip() else '(not a git checkout)'}",
+        f"config dirs : {', '.join(str(c) for c in configs)}",
+    ]))
+    with tempfile.TemporaryDirectory() as empty:   # an empty cwd, so no project settings file colours the report
+        for cfg in configs:
+            env = {**child_env, "CLAUDE_CONFIG_DIR": str(cfg)}
+            for sub in ("doctor", "show"):
+                body, _ = run_capture([sys.executable, str(Path(__file__).resolve()), sub], env=env, cwd=empty, timeout=180)
+                add(f"models.py {sub}  (CLAUDE_CONFIG_DIR={cfg})", body)
+            for tool, extra in (("session_report.py", []), ("before_after.py", ["--misses", misses])):
+                script = root / "tools" / tool
+                body = run_capture([sys.executable, str(script), *extra, str(cfg)], env=child_env, cwd=empty, timeout=900)[0] if script.is_file() else f"(not found: {script})\n"
+                add(" ".join([tool, *extra, str(cfg)]), body, strip_urls=True)
+            feedback = cfg / "model-router" / "routing-feedback.md"
+            try:
+                body = feedback.read_text(encoding="utf-8", errors="replace") if feedback.is_file() else "(not created yet)\n"
+            except OSError as exc:
+                body = f"(could not read: {exc})\n"
+            add(f"routing-feedback.md  ({feedback})", body, strip_urls=True)
+    links, cut = dangling_links(Path.home())
+    add("dangling symlinks under the home directory, depth 3  (one of these on a credential file makes `claude plugin eval` refuse --allow-tools Bash)",
+        ("\n".join(links) or "(none)") + ("\n(stopped after 15 seconds; the list may be incomplete)" if cut else ""))
+    if run_eval:
+        claude = shutil.which("claude")
+        json_path = out_file.with_name(f"router-evals-{host}.json")
+        if not claude:
+            body = "eval: not run (`claude` not found on PATH)\n"
+        else:
+            grant = not links and not cut and os.name != "nt"
+            cmd = [claude, "plugin", "eval", ".", "--trust-plugin", "--scaffold", "--ablation", "none", "--runs", "1", "--max-cost-usd", "5",
+                   "--threshold", "0.8", "--no-publish", "--json", str(json_path)] + (["--allow-tools", "Bash"] if grant else [])
+            try:
+                json_path.unlink()          # never summarise an earlier run's file
+            except OSError:
+                pass
+            print(f"running the eval suite (about $2.50 to $5 of usage, 10 to 20 minutes): {' '.join(cmd)}", flush=True)
+            console, code = run_capture(cmd, env={k: v for k, v in child_env.items() if k != "CLAUDECODE"}, cwd=str(root), timeout=3600)
+            why = "granted" if grant else "not granted: " + ("Windows" if os.name == "nt" else "dangling symlinks above")
+            body = f"$ {' '.join(cmd)}\n(exit {code}; shell {why})\n{console}\n" + (eval_summary(json_path) if json_path.is_file() else "(no JSON was written)\n")
+        add("claude plugin eval", body)
+    else:
+        add("claude plugin eval", "eval: not run (add --eval; it spends about $2.50 to $5 of usage and takes 10 to 20 minutes)\n")
+    stamp = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    text = (f"model-router diagnostics for {host}\ncollected {stamp} by `models.py share`\n"
+            "Holds versions, doctor and show per config directory, usage aggregates, the costliest prompts that ran 3+ commands in the main\n"
+            "session (the first 80 characters of real prompts), the correction rows, dangling symlinks and, when asked for, an eval run.\n"
+            "Holds no transcript, no settings file and no saved agent report.\n"
+            + "".join(f"\n===== {title} =====\n{body}" for title, body in sections))
+    text, secrets = redact(text)
+    text += f"\n# Secret scan: {secrets} value(s) replaced with [REDACTED]; {urls} URL(s) in prompt excerpts and correction rows replaced with [URL].\n"
+    try:
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        print(f"could not write {out_file}: {exc}", file=sys.stderr)
+        return 1
+    print(f"wrote {out_file}  ({len(text):,} characters, {len(sections)} sections; {secrets} secret-looking value(s) and {urls} URL(s) replaced)")
+    print("It quotes the first 80 characters of your costliest prompts and your correction rows: read it before you send it.")
+    print(f'To publish it privately, ask a Claude session: "publish {out_file} as a private artifact, one section per ===== heading".')
+    return 0
+
+
 def cmd_doctor(_args):
     """Read-only self-check. It reads the settings files on disk, so it cannot see a --settings file/JSON or a policy layer passed on the command line."""
     problems = []
@@ -595,6 +931,12 @@ def cmd_doctor(_args):
     print(f"python         : {sys.version.split()[0]} ({sys.executable})")
     if sys.version_info < (3, 9):
         problems.append("python is older than 3.9; the hooks need 3.9+")
+    hook_lines, hook_notes, hook_problems = hook_python()
+    for line in hook_lines:
+        print(line)
+    for note in hook_notes:
+        print(f"note           : {note}")
+    problems.extend(hook_problems)
     print(f"plugin root    : {root}  ({'CLAUDE_PLUGIN_ROOT' if os.environ.get('CLAUDE_PLUGIN_ROOT') else 'from this script location'})")
     rules = root / "rules" / "routing.md"
     if rules.is_file():
@@ -664,7 +1006,7 @@ def cmd_doctor(_args):
 
 
 COMMANDS = {"show": cmd_show, "check": cmd_check, "set": cmd_set, "reset": cmd_reset, "map": cmd_map, "unmap": cmd_unmap,
-            "forks": cmd_forks, "doctor": cmd_doctor}
+            "forks": cmd_forks, "doctor": cmd_doctor, "python": cmd_python, "share": cmd_share}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:

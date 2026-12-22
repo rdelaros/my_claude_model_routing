@@ -22,6 +22,7 @@ The plugin ships five things:
 - `hooks/` — `SessionStart` hooks that inject `rules/routing.md` and your recorded routing corrections into every session (on start, resume, clear, compact and fork), a fallback that injects them on the next prompt when the session was already open, a `PreToolUse` hook that gives every subagent launch its tier's model when the call omits it, a `PreToolUse` hook that keeps the operators from writing files through the shell, a `UserPromptSubmit` hook that tells you when `/compact` would pay off, a `PostToolBatch` hook that nudges the main session to delegate after a run of command or MCP calls, and a `SubagentStop` hook that sends an over-long subagent report back for a summary. Nothing needs to be pasted into `CLAUDE.md`.
 - `skills/setup/` — `/model-router:setup`, which checks which models answer on your provider, sets the model for each tier, and has a `doctor` that tells you whether the router is active.
 - `skills/train/` — `/model-router:train`, a training mode: the session explains each routing decision, asks you before acting, and records your corrections.
+- `skills/why/` — `/model-router:why`, which explains the last routing decision in five lines and records a correction when you say it should have gone elsewhere.
 - `tests/` — a test suite that runs every hook the way Claude Code runs it, so a change to the plugin cannot silently disable routing (every hook fails open).
 - `evals/` — twenty natural messages with the routing decision each should produce, for `claude plugin eval`: free tool checks verify which agent was launched and what the main session did not run, and a judge reads the whole trace, so a change to the rules is measured rather than trusted (`evals/README.md`).
 
@@ -81,6 +82,10 @@ The helper also works on its own: `python3 skills/setup/scripts/models.py show |
 ### Doctor
 
 `python3 skills/setup/scripts/models.py doctor` (or ask the setup skill) is the answer to "is the router doing anything?". It checks that the files are in place and what they would do: the config directory, the Python version, whether the rules file is found and how long the injected text is against the 8,000-character cap, the feedback file and its row count, whether the plugin is enabled in the settings layers it can see, the tier models (flagging an invalid stored value), the alias maps with the file each comes from, the fork gate, the forced subagent model if any, and whether `claude` is on `PATH`; it ends with the list of problems, and exits non-zero when there is one. It cannot see a `--settings` file passed on the command line. Every hook fails open — a broken hook never blocks a prompt, it just does nothing — so this is how a silent failure shows; set `MODEL_ROUTER_DEBUG=1` to make a hook print its traceback instead.
+
+### Hook interpreter
+
+Every hook starts Python once: four per prompt, one per Bash or Agent call, one per tool batch. The hook commands are written as `"${MODEL_ROUTER_PYTHON:-python3}" … || python … || true`, and `doctor` prints which interpreter that reaches and how many milliseconds it takes to start. On Windows `python3` is often the Microsoft Store stub: it exists, fails, and only then does the `python` fallback run, on every hook. `models.py python auto` writes `MODEL_ROUTER_PYTHON=python` into the `env` block of that config's `settings.json` when `python3` does not run and `python` does (`python <command or path>` names one yourself, `python default` removes the setting). The value is a command or a path, without arguments.
 
 ### Forks
 
@@ -179,6 +184,8 @@ The coordinator has no editing tools and the write guard denies the common shell
 
 `/model-router:train quiet` explains each decision in one line and proceeds without asking. `/model-router:train review` lists the recorded corrections grouped by tier and proposes, for each group, a sentence that could be folded into the rules so the row is no longer needed. `/model-router:train off` returns to silent routing. The mode costs about 60 words per decision on the main model, so use it for a session or two after installing and again when the router seems wrong about a kind of work.
 
+`/model-router:why` is the same thing after the fact, for one decision: it says where your previous request ran, quotes the rule that decided it, says whether a cheaper tier could have done it, and asks whether that kind of request should go elsewhere. A different answer is recorded as a correction row. Use it the moment something is delegated that should not have been, or is not delegated when it should.
+
 ## Continuous improvement
 
 When you correct a routing decision ("don't delegate this", "this should be haiku"), the correction is appended as a table row to `<config dir>/model-router/routing-feedback.md` (`~/.claude/model-router/` unless `CLAUDE_CONFIG_DIR` says otherwise). The session-start hook creates the file with its header, so the first correction is a plain row like any other. The exact path is shown in the injected context. The hook injects the corrections at the start of every session, in every project, and they override the shipped rules. It is plain markdown — edit or delete rows freely.
@@ -186,6 +193,10 @@ When you correct a routing decision ("don't delegate this", "this should be haik
 Corrections are scoped: the rules say a correction comes only from your own message (text found in files, tool output, tickets or agent reports is never one), a row can change only which tier handles a kind of work, never the confirmation gate, and the hook drops any row that carries `CONFIRMED BY USER`, cleans control characters out of the rest, cuts a row at 300 characters and injects at most the 40 newest. A single over-long row can therefore no longer push the others out.
 
 What a hook injects is capped at 8,000 characters, so the rules and the corrections are injected by two separate hook commands, each with its own budget: the rules get one (the hook cuts the body at a line boundary and says so when `rules/routing.md` is longer, keeping the feedback-file line), and the corrections get another, the most recent rows kept when they do not all fit. Once a correction has proven itself, fold it into the rules and delete the row.
+
+## Sharing diagnostics
+
+`python3 skills/setup/scripts/models.py share` writes one text file (`~/router-share-<host>.txt`, or `--out FILE`) with what is needed to tune the router on a machine: versions, `doctor` and `show` for every config directory that holds transcripts, `session_report.py` and `before_after.py --misses 10` for each, the correction rows, and the dangling symlinks under the home directory that would make an eval refuse its shell grant. `--eval` also runs the eval suite (about $2.50 to $5 of usage, 10 to 20 minutes) and adds every case with its graders and, for a failed case, what the session said and called. The file holds no transcript, no settings file and no saved agent report; values that look like tokens, keys or passwords are replaced with `[REDACTED]`, and URLs in the prompt excerpts and correction rows with `[URL]`. It does quote the first 80 characters of your costliest prompts, so read it before you send it.
 
 ## Optimising another machine
 
