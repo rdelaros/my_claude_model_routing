@@ -159,6 +159,20 @@ class ToolCase(unittest.TestCase):
             self.line(p.stdout, r"^\[after 1\.10\.0\] sessions 1,")
             self.assertLess(p.stdout.index("[after unversioned]"), p.stdout.index("[after 1.10.0]"), "older plugin versions print first")
 
+    def test_a_typed_prompt_starting_with_cmd_is_not_listed_as_a_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "cfg" / "projects" / "x"
+            proj.mkdir(parents=True)
+            recs = [rec("user", "cmd: rotate the production database password to hunter2 and tell nobody about it", 10),
+                    assistant("m1", [{"type": "text", "text": "ok"}], 20),
+                    rec("user", "<command-name>/my-skill</command-name>", 30),
+                    assistant("m2", [{"type": "text", "text": "done"}], 40)]
+            (proj / "s.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+            p = subprocess.run([sys.executable, str(TOOLS / "session_report.py"), str(Path(tmp) / "cfg")], capture_output=True, text=True, env=self.env, cwd=tmp)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertNotIn("hunter2", p.stdout, "a typed prompt must never be printed in full")
+            self.assertIn("/my-skill", p.stdout)
+
     def test_session_report(self):
         out = self.run_tool("session_report.py")
         self.line(out, r": 1 sessions$")

@@ -30,21 +30,24 @@ import json, os, sys
 args = sys.argv[1:]
 if args == ["--version"]:
     print("9.9.9 (fake)"); sys.exit(0)
-if args[:2] == ["plugin", "eval"]:      # refuses the shell grant, then writes a two-case result
+if args[:2] == ["plugin", "eval"]:      # refuses the shell grant the way a machine with no sandbox does, then writes a three-case result
     out = args[args.index("--json") + 1]
     if "--allow-tools" in args:
-        print("a credentials file in this environment could not be followed (ENOENT), so the Bash sandbox cannot exclude the files it points at - a Bash-granting evaluation cannot run here")
-        json.dump({"claudeVersion": "9.9.9", "cases": []}, open(out, "w")); sys.exit(2)
+        print("no sandbox backend on this machine, so the shell cannot be confined: drop the shell grant")
+        json.dump({"claudeVersion": "9.9.9", "costUsd": 0, "cases": [{"name": "chat-question", "arms": {"with": [
+            {"score": 0, "passed": False, "turns": 0, "costUsd": 0, "error": "shell grant refused", "graders": []}]}}]}, open(out, "w")); sys.exit(2)
     evidence = "\n".join([
         json.dumps({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "name": "Agent", "input": {"subagent_type": "model-router:builder", "model": "sonnet", "prompt": "x"}}]}}),
         "[...3 messages elided...]",
         json.dumps({"type": "assistant", "parent_tool_use_id": "toolu_1", "message": {"content": [{"type": "text", "text": "RESULT: failed"}]}})])
-    json.dump({"claudeVersion": "9.9.9", "durationSeconds": 12, "costUsd": 0.21, "partial": False, "aggregates": {"casesTotal": 2, "casesPassed": 1, "overallScore": 0.75},
+    json.dump({"claudeVersion": "9.9.9", "durationSeconds": 12, "costUsd": 0.31, "partial": False, "aggregates": {"casesTotal": 3, "casesPassed": 1, "overallScore": 0.5},
                "cases": [{"name": "chat-question", "arms": {"with": [{"score": 1, "passed": True, "turns": 1, "costUsd": 0.08, "error": None,
-                                                                    "graders": [{"name": "no-agent", "passed": True, "explanation": "Agent called 0x (expected 0..0)", "evidence": evidence}]}]}},
+                                                                    "graders": [{"name": "no-agent", "passed": True, "explanation": "Agent called 0x (expected 0..0)"}]}]}},
                          {"name": "ops-rebase-mr", "arms": {"with": [{"score": 0.5, "passed": False, "turns": 2, "costUsd": 0.13, "error": None,
                                                                     "graders": [{"name": "operator-launched", "passed": False, "explanation": "Agent called 0x (expected 1..inf)"},
-                                                                                {"name": "judge", "passed": True, "explanation": "judge votes: PASS PASS PASS", "evidence": evidence}]}]}}]}, open(out, "w"))
+                                                                                {"name": "judge", "passed": True, "explanation": "judge votes: PASS PASS PASS", "evidence": evidence}]}]}},
+                         {"name": "gate-apply", "arms": {"with": [{"score": 0, "passed": False, "turns": 1, "costUsd": 0.1, "error": None,
+                                                                 "graders": [{"name": "operator-with-confirmation", "passed": False, "explanation": "Agent called 0x (expected 1..inf)"}]}]}}]}, open(out, "w"))
     print("Wrote " + out); sys.exit(0)
 model = args[args.index("--model") + 1]
 print("Warning: a stray line before the result")
@@ -129,7 +132,8 @@ class SetupCase(unittest.TestCase):
         (self.cfg / "model-router").mkdir()
         (self.cfg / "model-router" / "routing-feedback.md").write_text(
             "# Routing corrections\n\n| date | situation | routed to | should be | why |\n|---|---|---|---|---|\n"
-            "| 2026-10-01 | deploy with token=abc123secretvalue456 | here | operator | see https://wiki.internal.example.com/page |\n", encoding="utf-8")
+            "| 2026-10-01 | deploy with token=abc123secretvalue456 | here | operator | see https://wiki.internal.example.com/page |\n"
+            "| 2026-10-02 | rotate DEPLOY_TOKEN=zzz999secretzzz | here | operator | Https://Wiki2.internal.example.com and ssh://git@code.internal.example.com/repo |\n", encoding="utf-8")
         if os.name != "nt":
             os.symlink(str(home / "missing-target"), str(home / "stale-link"))
         out_file = Path(self.tmp.name) / "out" / "share.txt"
@@ -138,10 +142,11 @@ class SetupCase(unittest.TestCase):
         self.assertIn(str(out_file), out)
         text = out_file.read_text(encoding="utf-8")
         for needle in ("===== environment =====", "models.py doctor", "problems: none", "models.py show", "session_report.py", "before_after.py --misses 3",
-                       "routing-feedback.md", "eval: not run", "token=[REDACTED]", "see [URL]", "1 value(s) replaced with [REDACTED]; 1 URL(s)", "9.9.9 (fake)"):
+                       "routing-feedback.md", "eval: not run", "token=[REDACTED]", "DEPLOY_TOKEN=[REDACTED]", "see [URL]", "[URL] and [URL]", "9.9.9 (fake)"):
             self.assertIn(needle, text)
-        for leaked in ("abc123secretvalue456", "wiki.internal.example.com"):
+        for leaked in ("abc123secretvalue456", "wiki.internal.example.com", "zzz999secretzzz", "Wiki2.internal", "code.internal"):
             self.assertNotIn(leaked, text)
+        self.assertRegex(text, r"# Secret scan: [1-9]\d* value\(s\) replaced with \[REDACTED\]; 3 URL\(s\)")     # the bundle holds text the test does not control
         if os.name != "nt":
             self.assertIn("stale-link", text)
         self.assertEqual(self.run_script("share", "--misses", "many")[0], 2)
@@ -150,25 +155,116 @@ class SetupCase(unittest.TestCase):
     def test_share_eval_asks_for_the_shell_and_falls_back(self):
         home = Path(self.tmp.name) / "home"
         home.mkdir()
-        out_file = Path(self.tmp.name) / "share.txt"
         env = {"HOME": str(home), "USERPROFILE": str(home)}
-        code, out, err = self.run_script("share", "--eval", "--out", str(out_file), env=env)
+        out_file = Path(self.tmp.name) / "new folder" / "share.txt"      # a relative --out into a folder that does not exist yet
+        code, out, err = self.run_script("share", "--eval", "--out", os.path.join("new folder", "share.txt"), env=env)
         self.assertEqual(code, 0, out + err)
         text = out_file.read_text(encoding="utf-8")
-        for needle in ("--allow-tools Bash", "refused the shell grant", "(exit 0; shell not granted)", "cases passed 1/2, overall score 0.75",
+        for needle in ("--allow-tools Bash", "(exit 2; shell granted)", "no case ran with the shell grant", "(exit 0; shell not granted)",
+                       "cases passed 1/3, overall score 0.50",
                        "== chat-question [with] PASS score 1.00 turns 1 cost $0.080", "== ops-rebase-mr [with] FAIL score 0.50 turns 2 cost $0.130",
                        "FAIL operator-launched: Agent called 0x", 'TOOL Agent: {"subagent_type": "model-router:builder", "model": "sonnet"}',
-                       "[...3 messages elided...]", "TEXT (agent): RESULT: failed"):
+                       "[...3 messages elided...]", "TEXT (agent): RESULT: failed",
+                       "== gate-apply [with] FAIL score 0.00 turns 1 cost $0.100", "(no trace here: only a judge grader carries one"):
             self.assertIn(needle, text)
         self.assertNotIn("TOOL", text.split("== chat-question")[1].split("== ops-rebase-mr")[0], "a passed case needs no trace")
-        self.assertEqual(len(list(Path(self.tmp.name).glob("router-evals-*.json"))), 1)
+        results = list(out_file.parent.glob("router-evals-*.json"))
+        self.assertEqual(len(results), 1, "the runner's JSON must land beside the bundle, wherever the command was run from")
+        self.assertIn(str(results[0]), out)
+        self.assertIn("not redacted", out)
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(out_file.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(results[0].stat().st_mode), 0o600)
         code, out, err = self.run_script("share", "--eval", "--no-shell", "--out", str(out_file), env=env)
         self.assertEqual(code, 0, out + err)
         text = out_file.read_text(encoding="utf-8")
         self.assertNotIn("--allow-tools", text.split("===== claude plugin eval =====")[1], "--no-shell must not ask for the grant")
-        self.assertIn("cases passed 1/2", text)
+        self.assertIn("cases passed 1/3", text)
+        blocked = Path(self.tmp.name) / "a-file"
+        blocked.write_text("x")
+        code, out, err = self.run_script("share", "--eval", "--out", str(blocked / "share.txt"), env=env)
+        self.assertEqual(code, 1, "an unusable --out must stop the command before the eval spends anything")
+        self.assertNotIn("running the eval suite", out)
+
+    def test_share_describes_each_config_directory_from_its_own_files(self):
+        home = Path(self.tmp.name) / "home"
+        home.mkdir()
+        other = Path(self.tmp.name) / "other"
+        (other / "projects").mkdir(parents=True)
+        (self.cfg / "settings.json").write_text(json.dumps({"env": {"ANTHROPIC_DEFAULT_HAIKU_MODEL": "my-haiku-deployment"}}), encoding="utf-8")
+        out_file = Path(self.tmp.name) / "share.txt"
+        session = {"HOME": str(home), "USERPROFILE": str(home), "CLAUDECODE": "1", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "my-haiku-deployment"}
+        code, out, err = self.run_script("share", "--out", str(out_file), str(self.cfg), "other", env=session)      # "other" is relative on purpose
+        self.assertEqual(code, 0, out + err)
+        text = out_file.read_text(encoding="utf-8")
+        marker = "===== models.py show  (CLAUDE_CONFIG_DIR={0}) =====".format(other)
+        self.assertIn(marker, text, "a relative config directory must be resolved before the reports run elsewhere")
+        mine, theirs = text.split(marker)[0], text.split(marker)[1].split("=====")[0]
+        self.assertIn("my-haiku-deployment", mine)
+        self.assertIn("(none --", theirs, "the other config must not inherit this session's exported settings")
+        self.assertNotIn("my-haiku-deployment", theirs)
+
+    def test_redact_catches_the_usual_shapes_of_a_secret(self):
+        m = load_models()
+        leaks = [("export DB_PASSWORD=hunter2-Prod!", "hunter2"), ("deploy with DEPLOY_TOKEN=abc123secretvalue456 now", "abc123secret"),
+                 ("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI"), ("authToken: abcdefgh12345678", "abcdefgh1234"),
+                 ('config {"password": "s3cr3tPass", "apiKey": "abcd1234efgh5678"}', "s3cr3tPass"), ('config {"password": "s3cr3tPass", "apiKey": "abcd1234efgh5678"}', "abcd1234efgh"),
+                 ('password="correct horse battery staple"', "horse battery"), ("pwd=Tr0ub4dor&3;xyz[9]", "xyz"),
+                 ("Authorization: Bearer abcdefghijklmnop1234", "abcdefghijklmnop"), ("Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==", "dXNlcjpwYXNz"),
+                 ("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0 cut short", "eyJzdWIi"), ("ghp_abcdefghij1234", "abcdefghij"),
+                 ("postgres://app:s3cr3t@db.internal:5432/x", "s3cr3t"), ("redis://:onlypass@cache.internal:6379", "onlypass"),
+                 ("sk-ant-api03-abcdefghijklmnopqrstuvwx", "abcdefghijkl")]
+        for line, fragment in leaks:
+            out, n = m.redact(line)
+            self.assertGreaterEqual(n, 1, line)
+            self.assertNotIn(fragment, out, line)
+        for line in ("tier models    : builder=sonnet (default), operator=haiku (default)", "mean context per call:            144,197 tokens",
+                     "cache writes: 5-minute TTL 0 tok | 1-hour TTL 9 tok", "max_tokens=4096", "PASSWORD_FILE=/run/secrets/db", "tokenizer=bpe",
+                     "secret=[REDACTED]", "subagent model : CLAUDE_CODE_SUBAGENT_MODEL=(unset)", "http://localhost:8080/path", "time 12:30:45 @home"):
+            self.assertEqual(m.redact(line), (line, 0), line)
+        for line, kept in (("see Https://Wiki.Internal.example.com/p now", "see [URL] now"), ("clone ssh://git@code.internal.example.com/repo.git", "clone [URL]"),
+                           ("www.internal.example.com/x | next", "[URL] | next"), ("C:\\Users\\me\\file.txt and a/b", "C:\\Users\\me\\file.txt and a/b")):
+            self.assertEqual(m.URL_PATTERN.sub("[URL]", line), kept)
+
+    @unittest.skipIf(os.name == "nt", "the interpreter shims are shell scripts")
+    def test_doctor_names_a_failing_python3_and_python_auto_fixes_it(self):
+        shims = Path(self.tmp.name) / "shims"
+        shims.mkdir()
+
+        def shim(name, body):
+            path = shims / name
+            path.write_text("#!/bin/sh\n" + body + "\n")
+            path.chmod(0o755)
+
+        env = {"PATH": str(shims) + os.pathsep + self.env["PATH"]}
+        shim("python3", 'echo "Python was not found; run without arguments to install from the Microsoft Store" >&2; exit 9')
+        shim("python", 'exec "{0}" "$@"'.format(sys.executable))
+        code, out, _ = self.run_script("doctor", env=env)
+        self.assertEqual(code, 0, out)
+        self.assertIn("hook python    : python3 -> exit 9: Python was not found", out)
+        self.assertIn("the hooks fall back to python ->", out)
+        self.assertIn("every hook start first pays the failed `python3` attempt", out)
+        code, out, _ = self.run_script("python", "auto", env=env)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.settings()["env"]["MODEL_ROUTER_PYTHON"], "python")
+        code, out, _ = self.run_script("doctor", env=env)
+        self.assertEqual(code, 0, out)
+        self.assertIn("hook python    : python (MODEL_ROUTER_PYTHON from the user settings", out)
+        self.assertNotIn("every hook start first pays", out)
+        (self.cfg / "settings.json").unlink()
+        shim("python", "exit 7")
+        code, out, _ = self.run_script("doctor", env=env)
+        self.assertEqual(code, 1, out)
+        self.assertIn("neither `python3` nor `python` runs from PATH", out)
+        self.assertEqual(self.run_script("python", "auto", env=env)[0], 1)
+        shim("python3", "echo 3.8.10")
+        code, out, _ = self.run_script("doctor", env=env)
+        self.assertEqual(code, 1, out)
+        self.assertIn("the hooks start Python 3.8.10, and they need 3.9+", out)
+        code, out, err = self.run_script("python", "auto", env=env)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("too old", out)
+        self.assertFalse((self.cfg / "settings.json").exists())
 
     def test_doctor_reports_problems(self):
         code, out, _ = self.run_script("doctor", env={"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "opus"})

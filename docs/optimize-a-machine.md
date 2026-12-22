@@ -266,8 +266,9 @@ for cfg in dirs:
                 if p is not None:
                     cur = {"edits": 0, "ops": 0, "turns": 0, "cost": 0.0}
                     opened.append(cur)
-                    if p.startswith("cmd:") and p[5:] not in BUILTIN:
-                        invoked[p[4:]][0] += 1; invoked[p[4:]][1].append(ctx)
+                    command = re.fullmatch(r"cmd:/([\w:.-]+)", p)    # what typed_prompt() makes of a slash command; a typed "cmd: ..." is a prompt
+                    if command and command.group(1) not in BUILTIN:
+                        invoked["/" + command.group(1)][0] += 1; invoked["/" + command.group(1)][1].append(ctx)
             elif r.get("type") == "assistant":
                 m = r.get("message") or {}; u = m.get("usage") or {}; c = m.get("content")
                 if m.get("model") == "<synthetic>":

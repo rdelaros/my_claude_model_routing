@@ -8,6 +8,7 @@ import json
 import os
 import re
 import stat
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -493,7 +494,9 @@ class Definitions(unittest.TestCase):
             self.assertIn("Model routing", proc.stdout, proc.stderr)
             self.assertTrue(marker.exists(), "MODEL_ROUTER_PYTHON was not the interpreter that ran")
             proc = subprocess.run(command, shell=True, input=payload, capture_output=True, text=True, env={**env, "MODEL_ROUTER_PYTHON": "/nonexistent/python"}, timeout=60)
-            self.assertEqual(proc.returncode, 0, "a wrong override must fall back, never fail the hook")
+            self.assertEqual(proc.returncode, 0, "a wrong override must never fail the hook")
+            if shutil.which("python"):       # where the fallback name exists, it must have done the work
+                self.assertIn("Model routing", proc.stdout, proc.stderr)
 
     def test_agent_frontmatter(self):
         ignored_for_plugin_agents = {"hooks", "permissionMode", "mcpServers"}

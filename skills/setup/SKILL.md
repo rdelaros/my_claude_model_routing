@@ -88,11 +88,11 @@ A slow start (the note says how many milliseconds) is the machine's, not the plu
 
 ## 8. Share diagnostics (when asked to help tune the router)
 
-`share` writes one text file with what the plugin's author needs to tune the routing: versions, `doctor` and `show` for every config directory with transcripts, the usage aggregates before and after the router, the ten costliest prompts that still ran three or more commands in the main session, the correction rows, and the dangling symlinks that would block an eval's shell grant. It holds no transcript, no settings file and no saved agent report; token-looking values are replaced, and so are URLs in the prompt excerpts and correction rows.
+`share` writes one text file with what the plugin's author needs to tune the routing: versions, `doctor` and `show` for every config directory with transcripts, the usage aggregates before and after the router, the ten costliest prompts that still ran three or more commands in the main session, the correction rows, and the dangling symlinks in the home directory and its dot-folders that would block an eval's shell grant. It holds no transcript, no settings file and no saved agent report; token-looking values are replaced, and so are URLs in the prompt excerpts and correction rows.
 
 ```
 python3 <skill dir>/scripts/models.py share                 # ~/router-share-<host>.txt
 python3 <skill dir>/scripts/models.py share --eval          # also runs the eval suite
 ```
 
-`--eval` spends about $2.50 to $5 of usage and takes 10 to 20 minutes: run it only when the user asked for it. It asks the eval runner for the shell grant first and runs again without it if the runner refuses (`--no-shell` skips the attempt). Afterwards tell the user where the file is, that it quotes the first 80 characters of their costliest prompts, and to read it before sending it. If they want a link to pass on, publish the file as a private artifact, one section per `=====` heading.
+`--eval` spends about $2.50 to $5 of usage and takes 10 to 20 minutes: run it only when the user asked for it. It asks the eval runner for the shell grant first and runs again without it if the runner refuses (`--no-shell` skips the attempt). The runner's raw JSON stays beside the bundle; it holds full traces, is not redacted, and is not for sending. Afterwards tell the user where the file is, that it quotes the first 80 characters of their costliest prompts, and to read it before sending it. If they want a link to pass on, publish the file as a private artifact, one section per `=====` heading.
